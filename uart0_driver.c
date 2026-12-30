@@ -1,205 +1,168 @@
-//i2c_driver
-/*i2c_driver.c*/
+//uart0_driver
+#include<lpc21xx.h>
+#define THRE ((U0LSR>>5)&1)
+#define RDR (U0LSR&1)
 
-#include <LPC21xx.H>
-
-typedef unsigned char u8;
-
-extern void uart0_tx_string(char *ptr);
-
-
-void i2c_init(void)
+void uart0_init(unsigned int baud)
 {
-	PINSEL0 &= ~0xF0;
+	int pclk,result=0;
+	if(VPBDIV==0x0)
+		pclk=15000000;
+	else if(VPBDIV==0X1)
+		pclk=60000000;
+	else if(VPBDIV==0X2)
+		pclk=30000000;
 
-	PINSEL0|=0x50;//select i2c functionality
+	result=pclk/(16*baud);
 
-								//on P0.2 & P0.3 pins
+	PINSEL0 &= ~0xF;
+	PINSEL0 |= 0x5;
+	U0LCR=0x83;
+	U0DLL=result & 0xff;
+	U0DLM=(result >> 8)&0xff;
+	U0LCR=0x03;
+}
 
-	I2CONSET=(1<<6);//I2EN=1, AA=0 Master Mode
+void uart0_tx(unsigned char data){
+    while(THRE==0);
+    	U0THR=data;
+}
+/*void uart0_tx(unsigned char data){
+U0THR=data;
+while(THRE==0);
+}  */
 
-	I2SCLH=I2SCLL=75;//Std speed mode		
+unsigned char uart0_rx(){
+	while(RDR==0);
+		return U0RBR;
+}
 
+// for em18 
+
+void uart0_rx_string(unsigned char *ptr, int len)
+{
+    int i;
+    for(i=0; i<len; i++)
+    {
+        ptr[i] = uart0_rx();
+    }
+    ptr[i] = '\0';
 }
 
 
-#define SI ((I2CONSET>>3)&1)
 
-void i2c_write(u8 sa,u8 mr,u8 data){
+// to show each char while manual entering
+/*
+void uart0_rx_string(unsigned char *ptr, int len)
+{
+    int i;
 
-	/*step1: generate start condi*/
+    for(i=0; i<len; i++)
+    {
+        while(RDR==0);
 
-	I2CONSET=(1<<5);
+        ptr[i]=U0RBR;
+    }
 
-	I2CONCLR=(1<<3);
-
-	while(SI==0);
-
-	I2CONCLR=(1<<5);
-
-
-	/*step2: send SA+W & check ack*/
-
-	I2DAT=sa;//SA+W
-
-	I2CONCLR=(1<<3);//clear SI
-
-	while(SI==0);
-
-	if(I2STAT==0x20){
-
-		uart0_tx_string("Err: SA+W\r\n");
-
-		goto exit;
-
+    ptr[i]='\0';
+}  */
+// needs change and understanding
+/*
+void uart0_rx_string(unsigned char *ptr, int len)
+{
+	int i;
+	for(i=0;i<len;i++)
+	{
+		while(RDR==0);// loop run until RDR becomes 1
+			ptr[i]=U0RBR;// storing received character
+		if(ptr[i]=='\r') // if the received character is '\r' it means user press ENTER KEY
+			break; // loop breaks, stop further reception.
 	}
+	ptr[i]='\0';// last position of string is set to NULL (\0)
+}		  */
 
 
-	/*step3: send mr_addr & check ack*/
 
-	I2DAT=mr;//mr addr
 
-	I2CONCLR=(1<<3);//clear
+void uart0_tx_string(char *ptr)
+{
+	while(*ptr)
+		uart0_tx(*ptr++);
+} 
 
-	while(SI==0);
-
-	if(I2STAT==0x30){
-
-		uart0_tx_string("Err: Mr Addr\r\n");
-
-		goto exit;
-
+void uart0_integer(int num){
+	int a[10],i;
+	if(num==0)
+		uart0_tx('0');
+	if(num<0){
+		num=-num;
+		uart0_tx('-');
 	}
-
-
-	/*step4: send data & check ack*/
-
-	I2DAT=data;//data
-
-	I2CONCLR=(1<<3);//clear
-
-	while(SI==0);
-
-	if(I2STAT==0x30){
-
-		uart0_tx_string("Err: Data\r\n");
-
-		//goto exit;
-
+	i=0;
+	while(num>0){
+		a[i]=num%10+48;
+		num/=10;
+		i++;
 	}
-
-	/*step5: generate stop condi*/
-
-	exit:
-
-	I2CONSET=(1<<4);//STO=1
-
-	I2CONCLR=(1<<3);//Clear SI flag
-
+	for(i=i-1;i>=0;i--){
+		uart0_tx(a[i]);
+	}
 }
 
 
-u8 i2c_read(u8 sa, u8 mr){
-
-	u8 temp;
-
-	/*step1: generate start condi*/
-
-	I2CONSET=(1<<5);
-
-	I2CONCLR=(1<<3);
-
-	while(SI==0);
-
-	I2CONCLR=(1<<5);
 
 
-	/*step2: send SA+W & check ack*/
-
-	I2DAT=sa&0xFE;//SA+W
-
-	I2CONCLR=(1<<3);//clear SI
-
-	while(SI==0);
-
-		if(I2STAT==0x20){
-
-		uart0_tx_string("Err: SA+W\r\n");
-
-		goto exit;
-
-	}
 
 
-	/*step3: send mr_addr & check ack*/
 
-	I2DAT=mr;//mr addr
+//uart0_intr
+#include <LPC21xx.h>
 
-	I2CONCLR=(1<<3);//clear
+volatile unsigned char temp[13];
+volatile unsigned int count = 0;
+volatile unsigned int flag = 0;
 
-	while(SI==0);
+void UART0_Handler(void) __irq
+{
+    unsigned int num;
+    unsigned char ch;
 
-		if(I2STAT==0x30){
+    num = U0IIR;
 
-			 uart0_tx_string("Err: Mr Addr\r\n");
+    if ((num & 0x0E) == 0x04)
+    {
+        while (U0LSR & 1)
+        {
+            ch = U0RBR;
 
-		goto exit;
+            if (flag == 0 && count < 12)
+            {
+                temp[count++] = ch;
 
-	}
+                if (count == 12)
+                {
+                    temp[12] = '\0';
+                    flag = 1;
+                }
+            }
+        }
+    }
 
-
-	/*step4: start condi again*/
-
-	I2CONSET=(1<<5);
-
-	I2CONCLR=(1<<3);
-
-	while(SI==0);
-
-	I2CONCLR=(1<<5);
-
-
-	/*step5: send SA+R & check ack*/
-
-	I2DAT=sa;//SA+R
-
-  	I2CONCLR=(1<<3);//clear SI
-
-  	while(SI==0);
-
-  		if(I2STAT==0x48){
-
-   			uart0_tx_string("Err: SA+R\r\n");
-
-   		goto exit;
-
-  	}
-
-
-	/*step6: read data & send noack*/
-
-	I2CONCLR=(1<<3);//clear SI
-
-	while(SI==0);//waiting for data receive
-
-	temp=I2DAT;
-
-
-	/*step7: generate stop condi*/
-
-	exit:
-
-	I2CONSET=(1<<4);//STO=1
-
-	I2CONCLR=(1<<3);//Clear SI flag
-
-
-	/*step8: return data*/
-
-	return temp;
-
+    VICVectAddr = 0;
 }
 
+void config_vic_for_uart0(void)
+{
+    VICIntSelect = 0;
+    VICVectAddr0 = (unsigned int)UART0_Handler;
+    VICVectCntl0 = 6 | (1 << 5);
+    VICIntEnable |= (1 << 6);
+}
+
+void en_uart0_interrupt(void)
+{
+    U0IER = 1;
+}
 
 
 
